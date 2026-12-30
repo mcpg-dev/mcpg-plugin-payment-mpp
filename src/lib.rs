@@ -138,7 +138,6 @@ pub struct ToolChargeConfig {
 #[derive(Debug)]
 struct BackendChargeConfig {
     charge: DynamicValue<String>,
-    charge_source: String,
     currency: Option<String>,
     recipient: Option<String>,
 }
@@ -264,7 +263,6 @@ impl PaymentGatePlugin {
                 tool_name.clone(),
                 BackendChargeConfig {
                     charge: charge_dv,
-                    charge_source: tool_cfg.charge.clone(),
                     currency: tool_cfg.currency.clone(),
                     recipient: tool_cfg.recipient.clone(),
                 },
@@ -357,14 +355,10 @@ impl PaymentGatePlugin {
             Err(err) => {
                 warn!(
                     tool_name = %tool_name,
-                    charge = %charge_config.charge_source,
                     error = %err,
-                    "charge expression evaluation failed"
+                    "the charge expression of a tool failed"
                 );
-                return InternalEvaluation::Failed(format!(
-                    "charge expression evaluation failed: {}",
-                    err,
-                ));
+                return InternalEvaluation::Failed(format!("the charge expression failed: {err}"));
             }
         };
 
@@ -374,13 +368,11 @@ impl PaymentGatePlugin {
             _ => {
                 warn!(
                     tool_name = %tool_name,
-                    resolved_charge = %effective_charge,
-                    "charge evaluated to an invalid amount"
+                    "the charge of a tool is not a positive amount"
                 );
-                return InternalEvaluation::Failed(format!(
-                    "charge evaluated to invalid amount: '{}'",
-                    effective_charge,
-                ));
+                return InternalEvaluation::Failed(
+                    "the charge of the tool is not a positive amount".to_owned(),
+                );
             }
         }
 
@@ -1044,7 +1036,6 @@ mod tests {
     fn charges() -> BTreeMap<String, BackendChargeConfig> {
         let mk = || BackendChargeConfig {
             charge: DynamicValue::Literal("0.10".to_owned()),
-            charge_source: "0.10".to_owned(),
             currency: Some("USDC".to_owned()),
             recipient: None,
         };

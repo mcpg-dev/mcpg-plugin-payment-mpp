@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyhow::{Context as AnyhowContext, Result};
+use anyhow::Result;
 use cel::{
     Context as CelContext, Program, Value as CelValue,
     objects::{Key as CelKey, Map as CelMap},
@@ -50,14 +50,47 @@ impl DynamicValue<String> {
             Self::Expression { source, program } => {
                 let cel_ctx = ctx
                     .to_cel_context()
-                    .context("failed to build CEL context")?;
-                let result = program.execute(&cel_ctx).map_err(|e| {
-                    anyhow::anyhow!("CEL execution failed for '{}': {:?}", source, e)
-                })?;
+                    .map_err(|_| anyhow::anyhow!("its variables cannot be read"))?;
+                let result = program
+                    .execute(&cel_ctx)
+                    .map_err(|e| anyhow::anyhow!(failure_reason(&e, source, &ctx.arguments)))?;
                 Ok(cel_value_to_string(&result))
             }
         }
     }
+}
+
+/// Why an expression failed, in words for the caller of a tool: never its
+/// source, a value, or the text of the CEL library, which quotes values.
+fn failure_reason(error: &cel::ExecutionError, source: &str, arguments: &Value) -> String {
+    use cel::ExecutionError as E;
+    match error {
+        E::NoSuchKey(name) if arguments.get(name.as_str()).is_none() && reads(source, name) => {
+            format!("the argument '{name}' is missing")
+        }
+        E::NoSuchKey(_) => "a value that it reads is missing".to_owned(),
+        E::UnexpectedType { .. }
+        | E::UnsupportedTargetType { .. }
+        | E::NotSupportedAsMethod { .. }
+        | E::NoSuchOverload
+        | E::ValuesNotComparable(..)
+        | E::UnsupportedBinaryOperator(..) => {
+            "it does not accept the type of an argument or another value".to_owned()
+        }
+        _ => "it has no result for this call".to_owned(),
+    }
+}
+
+/// Whether `source` reads the argument as a plain `arguments.<name>`.
+fn reads(source: &str, name: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let plain = format!("arguments.{name}");
+    name.chars().all(part)
+        && (1..=64).contains(&name.len())
+        && source.match_indices(&plain).any(|(at, _)| {
+            !source[..at].ends_with(|c| part(c) || c == '.')
+                && !source[at + plain.len()..].starts_with(part)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -157,6 +190,34 @@ mod tests {
         assert!(matches!(dv, DynamicValue::Literal(_)));
         let ctx = ExprContext::default();
         assert_eq!(dv.resolve(&ctx).unwrap(), "0.10");
+    }
+
+    #[test]
+    fn a_failure_names_the_argument_and_not_the_source() {
+        let ctx = ExprContext {
+            arguments: serde_json::json!({"n": 1}),
+            ..Default::default()
+        };
+        for (source, want) in [
+            (
+                "${'in-the-source' + arguments.missing}",
+                "the argument 'missing' is missing",
+            ),
+            (
+                "${'in-the-source' + $arguments.n}",
+                "it does not accept the type of an argument or another value",
+            ),
+            (
+                "${arguments['in-the-source']}",
+                "a value that it reads is missing",
+            ),
+        ] {
+            let err = DynamicValue::parse(source)
+                .unwrap()
+                .resolve(&ctx)
+                .unwrap_err();
+            assert_eq!(format!("{err:#}"), want, "{source}");
+        }
     }
 
     #[test]
